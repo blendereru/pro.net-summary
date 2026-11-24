@@ -318,7 +318,7 @@ When designing RAM, engineers face two opposite physical limits:
 
 The entire trick behind **Prefetching + Internal Buffering + Burst Mode** is matching bandwidth on both sides by trading **internal width** for **external speed**:
 
-$$\underbrace{128\text{ bits wide} \times 200\text{ MHz}}_{\text{Inside (Wide \& Slow)}} \;=\; \mathbf{25.6\text{ Gbps}} \;=\; \underbrace{8\text{ bits wide} \times 3200\text{ MT/s}}_{\text{Outside (Narrow \& Fast)}}$$
+$$\underbrace{128\text{ bits wide} \times 200\text{ MHz}}_{\text{Inside (Wide and Slow)}} \;=\; \mathbf{25.6\text{ Gbps}} \;=\; \underbrace{8\text{ bits wide} \times 3200\text{ MT/s}}_{\text{Outside (Narrow and Fast)}}$$
 
 * **Inside** is **$16\times$ wider** (`128` microscopic silicon wires vs. `8` external pins).
 * **Outside** is **$16\times$ faster** (`3200 MT/s` vs. `200 MHz`), achieved by an **$8\times$ outer clock** (`1600 MHz`) $\times$ **2 DDR edges** ($8 \times 2 = 16$).
