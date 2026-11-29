@@ -811,6 +811,31 @@ $$\mathbf{64\text{ Sets}} \times \mathbf{8\text{ Ways}} = \mathbf{512\text{ tota
 * **Set Index (Bits `6..11`):** $2^6 = 64$ $\to$ Selects which Set (`0..63`) can hold this block.
 * **Tag (Bits `12+`):** Stored inside the SRAM slot alongside 2 **MESI state bits** (`Modified`, `Exclusive`, `Shared`, `Invalid`) to verify *which* RAM block is parked there.
 
+#### Concrete Example: The Essence of Each Field (`0xA314C`)
+
+Take the concrete address **`0xA314C`** in binary, sliced into the 3 fields:
+
+```text
+Hex Address:      A      3         1      4      C
+Binary:         1010 | 0011  |  000101  |   001100
+                └────┬────┘     └──┬──┘     └──┬──┘
+                  TAG (8b)     SET IDX(6b)   OFFSET (6b)
+                 = 0xA3          = 5          = 12
+```
+
+1. **Essence of `Byte Offset` (Bits `0..5` = `001100` = `12`):** *"Which specific byte (`0..63`) inside this 64-byte line do I want?"*
+   * Moving within the same 64-byte block (`0xA3140..0xA317F`) changes **only bits `0..5`** (`0xA3140` = Byte 0, `0xA314C` = Byte 12, `0xA317F` = Byte 63). `Tag` (`0xA3`) and `Set Index` (`5`) remain identical.
+2. **Essence of `Set Index` (Bits `6..11` = `000101` = `5`):** *"Which bucket (`Set 0..63`) holds this 64-byte line?"*
+   * Putting `Set Index` in the middle (`bits 6..11`) instead of at the top means walking sequentially through memory (`+64 B` per line: `0xA314C` $\to$ `0xA318C` $\to$ `0xA31CC`) increments `Set Index` (`5` $\to$ `6` $\to$ `7`), spreading contiguous arrays evenly across all 64 Sets.
+3. **Essence of `Tag` (Bits `12+` = `10100011` = `0xA3`):** *"Which $4\text{ KB}$ slice of RAM did this line come from?"*
+   * Because `Offset` + `Set Index` use 12 bits ($2^{12} = 4,096\text{ B} = 4\text{ KB}$), `Set Index` wraps back to `Set 5` every $4\text{ KB}$ (`0x1000`). Addresses `0xA314C`, `0xA414C`, and `0xA514C` all share `Set 5` and `Byte 12`—only their **`Tag`** bits (`0xA3`, `0xA4`, `0xA5`) tell them apart inside Set 5.
+
+| Bit Field | Value in `0xA314C` | What Changes If You Increment Only These Bits? | In One Phrase |
+| :--- | :--- | :--- | :--- |
+| **`Byte Offset`** (`0..5`) | `12` (`001100`) | Moves **1 byte** forward *inside* the same 64B line. | *"Which byte inside the 64B chunk?"* |
+| **`Set Index`** (`6..11`) | `5` (`000101`) | Moves **1 cache line (64B)** forward into the *next Set*. | *"Which of the 64 buckets holds this chunk?"* |
+| **`Tag`** (`12+`) | `0xA3` (`10100011`) | Jumps **$4\text{ KB}$** forward to a *different* chunk sharing the same Set. | *"Which RAM chunk is actually parked in this bucket?"* |
+
 #### Solving Clashes & Parallel Hardware Lookup
 Compare two addresses $32\text{ KB}$ apart (`arrayA[3]` at `0x000C` vs. `arrayB[3]` at `0x800C`):
 
@@ -832,7 +857,7 @@ Both map to **Set 0**, so `arrayA` sits in `Way 0` (`Tag 0x0`) and `arrayB` sits
                                └──► [ == Way 7 Tag (...)? ] ──► 0 (No)     Byte Offset (12) picks int!
 ```
 
-*(Pitfall: Every address separated by an exact $32\text{ KB}$ multiple hashes to the same Set. Accessing 9+ arrays aligned on exact $32\text{ KB}$ multiples at index `[i]` overflows the 8 Ways and causes Set conflict thrashing even when the rest of L1d is empty.)*
+*(Pitfall: Every address separated by an exact $4\text{ KB}$ (`0x1000`) multiple—including $32\text{ KB}$—hashes to the exact same Set. Accessing 9+ arrays aligned on exact $4\text{ KB}$ multiples at index `[i]` overflows the 8 Ways and causes Set conflict thrashing even when the rest of L1d is empty.)*
 
 ---
 
