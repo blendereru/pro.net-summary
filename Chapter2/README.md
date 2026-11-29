@@ -727,3 +727,160 @@ Physically, the **`data`** pipe is a **wide bundle of 128 parallel metal wires**
   1. The CPU streams 16 Bytes **IN** through the 8 outer pins into the **Internal I/O Buffer**.
   2. Strong **Write Drivers** push all 128 bit voltages **UPWARD** through the exact same `data` wires.
   3. With `CSL 2 = 1` closed, the Write Drivers **overpower** Column 2's Sense Amplifiers in the Row Buffer, updating them—and immediately recharging/discharging Row 2's capacitors with the new bits!
+
+
+---
+
+## CPU Cache Lines (x64): Size, Set-Associativity & Population
+
+On **x64 architectures** (Intel and AMD), the CPU **Cache Line size is strictly 64 Bytes** (512 bits).
+
+> **Fundamental Hardware Rule:** The CPU never fetches `1 byte`, an `int` (4 bytes), or a `long` (8 bytes) from RAM on its own. **64 Bytes is the minimum atomic unit** transferred between RAM and CPU caches (L3 $\leftrightarrow$ L2 $\leftrightarrow$ L1), and the minimum unit tracked by CPU cache coherency.
+
+---
+
+### 1. Why 64 Bytes? (Exact Match with DRAM Burst Mode)
+
+* **DDR4:** `8 Bytes` wide bus $\times$ `8n` burst = **$64\text{ Bytes}$** per burst.
+* **DDR5:** `4 Bytes` wide sub-channel $\times$ `16n` burst = **$64\text{ Bytes}$** per burst.
+
+**One DRAM burst equals exactly ONE x64 Cache Line.** When the CPU suffers a cache miss and asks RAM for data, a single DRAM burst fills one complete cache line slot.
+
+---
+
+### 2. Physical Memory (RAM) vs. CPU Cache Slots
+
+Your **Physical Memory (RAM)** (e.g., $32\text{ GB}$) is sliced by hardware into millions of fixed, aligned **64-byte blocks** starting at multiples of 64 (`0x0000`, `0x0040`, `0x0080`, `0x00C0`...):
+
+```text
+  PHYSICAL MEMORY (RAM — 32 GB)                   L1 DATA CACHE (32 KB = 512 Slots)
+  (Fixed 64-byte slices)                          (Temporary parking spots with Tags)
+ ┌──────────────────────────────┐                ┌──────────┬───────────────────────┐
+ │ 0x0000..0x003F (64 Bytes)    │───(copied)────►│ Tag: ... │ Copy of 0x0000..0x003F│
+ ├──────────────────────────────┤                ├──────────┼───────────────────────┤
+ │ 0x0040..0x007F (64 Bytes)    │                │ Tag: ... │ Copy of 0x8400..0x843F│
+ ├──────────────────────────────┤                ├──────────┼───────────────────────┤
+ │ 0x0080..0x00BF (64 Bytes)    │───(copied)────►│ Tag: ... │ Copy of 0x0080..0x00BF│
+ └──────────────────────────────┘                └──────────┴───────────────────────┘
+       ... millions more ...                           (Only 512 slots total!)
+```
+
+* Because RAM is strictly sliced on 64-byte boundaries, you cannot fetch an unaligned window like `0x0010..0x004F`.
+* If an unaligned 8-byte `long` sits at **`0x003C..0x0043`**, it straddles `0x0040` (**Cache Line Split**), forcing the CPU to load **two** 64-byte blocks (`0x0000..0x003F` and `0x0040..0x007F`).
+* *(Virtual vs. Physical Addresses: OS virtual memory pages are $4\text{ KB} = 4,096\text{ bytes}$, a clean multiple of $64$. Thus, the bottom 12 bits—including the 64-byte block boundaries—line up identically between virtual and physical addresses.)*
+
+---
+
+### 3. Cache Organization: Why Sets, Ways & `Set Index` Exist
+
+A typical L1 Data Cache (`L1d`) is **$32\text{ KB}$**, holding:
+$$\frac{32,768\text{ Bytes}}{64\text{ Bytes per line}} = \mathbf{512\text{ total slots}}$$
+
+Why not just map each RAM block to 1 fixed slot or allow any block in any slot?
+
+* **Direct-Mapped (1 slot per bucket):** `Slot = BlockNumber % 512`. Fast, but suffers from severe **thrashing**: if `arrayA[0]` (`0x0000`) and `arrayB[0]` (`0x8000`, $32\text{ KB}$ apart) both map to `Slot 0`, they constantly evict each other while 511 other slots sit empty.
+* **Fully Associative (any block in any of the 512 slots):** Zero conflicts, but requires **512 parallel Tag comparators** firing simultaneously in $< 1\text{ ns}$—far too expensive in silicon, power, and heat.
+
+#### The Compromise: 8-Way Set-Associative Cache (Hardware Hash Table)
+Hardware groups the **512 slots** into **64 Buckets ("Sets")**, where each Set holds **8 slots ("Ways")**:
+$$\mathbf{64\text{ Sets}} \times \mathbf{8\text{ Ways}} = \mathbf{512\text{ total slots}}$$
+
+```text
+                       L1 DATA CACHE (32 KB = 64 Sets × 8 Ways)
+            Way 0       Way 1       Way 2       Way 3  ...  Way 7
+         ┌───────────┬───────────┬───────────┬───────────┬───────────┐
+  Set 0  │ Tag | 64B │ Tag | 64B │ Tag | 64B │ Tag | 64B │   ...     │  ◄── 8 places for any block
+  Set 1  │ Tag | 64B │ Tag | 64B │ Tag | 64B │ Tag | 64B │   ...     │      that hashes to Set 0!
+  Set 2  │ Tag | 64B │ Tag | 64B │ Tag | 64B │ Tag | 64B │   ...     │
+   ...   │    ...    │    ...    │    ...    │    ...    │   ...     │
+  Set 63 │ Tag | 64B │ Tag | 64B │ Tag | 64B │ Tag | 64B │   ...     │
+         └───────────┴───────────┴───────────┴───────────┴───────────┘
+```
+
+#### Slicing the Address: `[ Tag | Set Index | Byte Offset ]`
+
+```text
+  Upper Bits (12..47)              Bits 6..11 (6 bits)         Bits 0..5 (6 bits)
+ ┌───────────────────────────────┬───────────────────────────┬───────────────────────────┐
+ │             TAG               │         SET INDEX         │        BYTE OFFSET        │
+ │  (Identifies which RAM block) │   (2⁶ = 64 Sets: 0..63)   │  (2⁶ = 64 Bytes: 0..63)   │
+ └───────────────────────────────┴───────────────────────────┴───────────────────────────┘
+```
+
+* **Byte Offset (Bits `0..5`):** $2^6 = 64$ $\to$ Selects which byte (`0..63`) inside the 64-byte line.
+* **Set Index (Bits `6..11`):** $2^6 = 64$ $\to$ Selects which Set (`0..63`) can hold this block.
+* **Tag (Bits `12+`):** Stored inside the SRAM slot alongside 2 **MESI state bits** (`Modified`, `Exclusive`, `Shared`, `Invalid`) to verify *which* RAM block is parked there.
+
+#### Solving Clashes & Parallel Hardware Lookup
+Compare two addresses $32\text{ KB}$ apart (`arrayA[3]` at `0x000C` vs. `arrayB[3]` at `0x800C`):
+
+| Variable | Hex Address | Binary (Bits `15..0`) | Tag (`12+`) | Set Index (`6..11`) | Byte Offset (`0..5`) |
+| :--- | :--- | :--- | :--- | :--- | :--- |
+| `arrayA[3]` | `0x0000_000C` | `0000 \| 000000 \| 001100` | **`0x0`** | `000000` (**Set 0**) | `001100` (Byte 12) |
+| `arrayB[3]` | `0x0000_800C` | `1000 \| 000000 \| 001100` | **`0x8`** | `000000` (**Set 0**) | `001100` (Byte 12) |
+
+Both map to **Set 0**, so `arrayA` sits in `Way 0` (`Tag 0x0`) and `arrayB` sits in `Way 1` (`Tag 0x8`), leaving 6 free Ways. When the CPU looks up `0x800C`, **8 parallel comparators** check all 8 Ways of Set 0 at the exact same instant:
+
+```text
+  Address 0x800C
+   ├──► Set Index (bits 6..11 = 0) ──► Activates ONLY Set 0 (8 slots)
+   │
+   └──► Tag (bits 12+ = 0x8) ──┬──► [ == Way 0 Tag (0x0)? ] ──► 0 (No)
+                               ├──► [ == Way 1 Tag (0x8)? ] ──► 1 (HIT!) ──► MUX selects Way 1's 64B!
+                               ├──► [ == Way 2 Tag (...)? ] ──► 0 (No)         │
+                               │           ...                                 ▼
+                               └──► [ == Way 7 Tag (...)? ] ──► 0 (No)     Byte Offset (12) picks int!
+```
+
+*(Pitfall: Every address separated by an exact $32\text{ KB}$ multiple hashes to the same Set. Accessing 9+ arrays aligned on exact $32\text{ KB}$ multiples at index `[i]` overflows the 8 Ways and causes Set conflict thrashing even when the rest of L1d is empty.)*
+
+---
+
+### 4. Step-by-Step: How a Cache Line Is Populated
+
+Suppose your C# code executes `int val = array[3];` where `array` starts at `0x1000`, so `array[3]` sits at `0x100C` (offset `+12`):
+
+```text
+  CPU CORE                                                INTEGRATED MEMORY CONTROLLER
+ ┌──────────────────────────────────────────────────┐    ┌────────────────────────────┐
+ │ 1. Execution Unit wants int at 0x100C            │    │                            │
+ │    │                                             │    │                            │
+ │    ▼                                             │    │                            │
+ │ [ L1d Cache ] ──(Miss, ~4 cycles)                │    │                            │
+ │    │                                             │    │                            │
+ │    ▼                                             │    │                            │
+ │ [ L2 Cache  ] ──(Miss, ~12 cycles)               │    │                            │
+ │    │                                             │    │                            │
+ │    ▼                                             │    │                            │
+ │ [ L3 Cache  ] ──(Miss, ~45 cycles) ──────────────┼───►│ 4. Schedules Bank ACT+READ │
+ │                                                  │    │    for 0x1000..0x103F      │
+ │ 5. Line Fill Buffer (LFB)                        │    │    (Critical Word +12!)    │
+ │ ┌──────────────────────────────────────────────┐ │    │            │               │
+ │ │ Receives 64B burst from DRAM:                │ │◄───┼────────────┘               │
+ │ │ [0x100C first!] ─► Unblocks CPU immediately! │ │  (64-byte DRAM burst, ~200+ cyc)
+ │ │ [Rest of 0x1000..0x103F fills remaining 60B] │ │
+ │ └──────────────────┬───────────────────────────┘ │
+ │                    ▼                             │
+ │ 6. Writes full 64B line into L1d (+ L2 / L3)     │
+ └──────────────────────────────────────────────────┘
+```
+
+1. **Address Breakdown (`0x100C`):** Splits into `Tag`, `Set Index`, and `Offset = 12`. Base line address = `0x1000`.
+2. **L1d Lookup (~4 cycles):** Decoder opens the matching Set; 8 comparators check all Ways in parallel $\implies$ **Miss**.
+3. **L2 (~12 cycles) $\to$ L3 (~45 cycles) Lookup:** Request cascades down private L2 and shared L3 $\implies$ **Miss**.
+4. **Line Fill Buffer (LFB) & DRAM Request (~200–300 cycles):** Core allocates an LFB entry to track the in-flight request (letting unrelated out-of-order instructions keep running) and asks the IMC for `0x1000..0x103F` with **Critical Word First = `+12`**.
+5. **DRAM Burst & Early Restart:** DRAM fires its **64-byte burst**, putting `0x100C..0x100F` (`array[3]`) on the bus on the **very first beat**. **Early Restart** forwards those 4 bytes directly into the CPU register (`EAX`) immediately without waiting for the remaining 60 bytes.
+6. **Cache Population (& Eviction):** Once all 64 bytes arrive in the LFB, hardware installs the full line into `L1d` (and `L2`/`L3` depending on inclusion policy), sets the `Tag`, and sets **MESI State = `Exclusive` (`E`)**. If all 8 Ways in the Set were full, a victim slot is evicted via pseudo-LRU (written back to L2/RAM first if marked `Modified`).
+
+#### Hardware Prefetchers
+CPUs also populate cache lines speculatively *before* your code asks for them:
+* **Adjacent Line Prefetcher:** Often pulls the paired neighboring 64-byte block ($128\text{ B}$ pair) when bus bandwidth is free.
+* **Stride / Stream Prefetcher:** Detects sequential misses (`0x1000`, `0x1040`, `0x1080`) and proactively triggers DRAM bursts for `0x10C0`, `0x1100` ahead of your loop.
+
+---
+
+### 5. Why 64-Byte Cache Lines Matter in .NET (`C#`)
+
+* **Spatial Locality (`int[]`, `Span<T>`, `struct` arrays):** An `int[16]` is $16 \times 4 = 64\text{ bytes}$—fitting inside **one cache line**. `array[0]` pays the ~250-cycle DRAM miss once; `array[1]..array[15]` hit L1d in ~4 cycles each.
+* **GC Compaction:** .NET's compacting GC slides live objects tightly together so related objects share cache lines instead of wasting 56 bytes of every 64-byte burst.
+* **False Sharing (Multi-Threaded Trap):** Because MESI coherency operates at **64-byte cache line granularity**, two threads on different cores updating adjacent fields (`Thread1Count` at `+0`, `Thread2Count` at `+8`) constantly invalidate each other's entire 64-byte cache line. Pad hot per-thread counters to 64 bytes (e.g., `[StructLayout(LayoutKind.Explicit, Size = 64)]`) to isolate them onto separate cache lines.
