@@ -88,6 +88,7 @@ t = 40 ps  Carry arrives at Bit 3! Bit 3 flips: 0+0+1 = 1.
 ```
 
 During those 40 picoseconds, the output wires flicker erratically:
+
 $$\mathbf{0000} \longrightarrow \mathbf{0110} \longrightarrow \mathbf{0100} \longrightarrow \mathbf{0000} \longrightarrow \mathbf{1000}$$
 
 Those temporary incorrect bit patterns (`0110`, `0100`, `0000`) are **glitches**. If the downstream circuit read the output wires at $t = 15\text{ ps}$, it would read `6` instead of `8` and corrupt computation.
@@ -117,7 +118,9 @@ To prevent downstream circuits from reading intermediate flickering bits, engine
 2. **Real 3 GHz CPU Clock (`333 ps`):** A real 3 GHz CPU ticks 3 billion times per second, giving a clock cycle of $\frac{1}{3\text{ GHz}} \approx \mathbf{333\text{ ps}}$.
    * **`333 ps` is NOT the flip-flop's latch time**—latching happens only at the instantaneous **Rising Edge**.
    * **`333 ps` is the entire shared metronome beat (Waiting Window + Rising Edge)** across the whole core:
+
      $$\text{Clock Period (333 ps)} \ge t_{\text{flip-flop launch}} + t_{\text{slowest combinational stage}} + t_{\text{flip-flop setup}}$$
+
    * **`50 ps` is NOT subtracted from `333 ps`!** If the **4-Bit Adder** finishes early in `40 ps`, while the **Next Circuit** (say 30 gates deep) takes `300 ps`, the Adder simply holds its clean answer steady for the remaining `293 ps` (`333 - 40`) until the shared `333 ps` Rising Edge arrives:
 
 | Time | What the **4-Bit Adder** (`40 ps`) is doing | What the **Flip-Flop** is doing | What the **Next Circuit** (`300 ps`) is doing |
@@ -449,11 +452,15 @@ The number **`16`** in DDR5 is where **three independent constraints** align:
 1. **Exact CPU Cache Line Math (The #1 Reason):**
    * Modern CPUs move memory in **64-Byte Cache Lines**.
    * In **DDR5**, one memory sub-channel is **32 bits = 4 Bytes wide**, built from **4 `x8` DRAM chips working in lockstep** (`4 chips × 8 pins = 32 pins`):
+
      $$\frac{64\text{ Bytes (1 Cache Line)}}{4\text{ Bytes per beat}} = \mathbf{16\text{ beats}}$$
+
    * If it were `8` beats $\to$ only `32 Bytes` (half a cache line; needs 2 requests). If `32` beats $\to$ `128 Bytes` (over-fetches 2 cache lines). At **`16` beats**, $4\text{ B} \times 16 = \mathbf{64\text{ Bytes}}$ exactly!
    * *(In **DDR4**, one channel is **8 Bytes wide**—8 `x8` chips in parallel—so $\frac{64}{8} = \mathbf{8\text{ beats}}$.)*
 2. **Exact Outer-to-Inner Speed Ratio (`16×`):**
+
    $$\frac{6{,}400\text{ MT/s (DDR5-6400)}}{400\text{ MHz (Capacitors)}} = \mathbf{16} \qquad \left(\text{or } \frac{3{,}200\text{ MT/s}}{200\text{ MHz}} = \mathbf{16}\right)$$
+
    Holding 16 beats keeps the fast outer pins 100% saturated for the entire slow capacitor cycle.
 3. **Power of 2 ($2^4 = 16$):** Selecting among 16 buffer slots uses a clean 4-bit binary counter (`0000`–`1111`).
 
@@ -473,7 +480,9 @@ The number **`16`** in DDR5 is where **three independent constraints** align:
 If the CPU specifically requested chunk `B5` in the middle of the 16-beat block:
 * The DRAM still prefetches all 16 neighbors (`B0..B15`) into the buffer.
 * However, the Multiplexer starts the burst at **`B5` first**, then wraps around:
+
   $$\text{Burst Order:} \quad \mathbf{B5} \to B6 \to B7 \to \dots \to B15 \to B0 \to B1 \to B2 \to B3 \to B4$$
+
 * The CPU receives its requested data on the very first beat, while the remaining 15 beats finish filling the **64-byte CPU Cache Line** right behind it.
 
 ---
@@ -774,6 +783,7 @@ Your **Physical Memory (RAM)** (e.g., $32\text{ GB}$) is sliced by hardware into
 ### 3. Cache Organization: Why Sets, Ways & `Set Index` Exist
 
 A typical L1 Data Cache (`L1d`) is **$32\text{ KB}$**, holding:
+
 $$\frac{32,768\text{ Bytes}}{64\text{ Bytes per line}} = \mathbf{512\text{ total slots}}$$
 
 Why not just map each RAM block to 1 fixed slot or allow any block in any slot?
@@ -782,7 +792,9 @@ Why not just map each RAM block to 1 fixed slot or allow any block in any slot?
 * **Fully Associative (any block in any of the 512 slots):** Zero conflicts, but requires **512 parallel Tag comparators** firing simultaneously in $< 1\text{ ns}$—far too expensive in silicon, power, and heat.
 
 #### The Compromise: 8-Way Set-Associative Cache (Hardware Hash Table)
+
 Hardware groups the **512 slots** into **64 Buckets ("Sets")**, where each Set holds **8 slots ("Ways")**:
+
 $$\mathbf{64\text{ Sets}} \times \mathbf{8\text{ Ways}} = \mathbf{512\text{ total slots}}$$
 
 ```text
@@ -995,34 +1007,39 @@ Instead of fetching 1 instruction at a time, the Front-End pulls a **16-byte or 
 
 ---
 
-# Virtual Memory: Multi-Level Paging, Big Pages & Page Files
+## Virtual Memory: Multi-Level Paging, Big Pages & Page Files
 
-## 1. Virtual-to-Physical Address Mapping (4-Level Page Directory)
+### 1. Virtual-to-Physical Address Mapping (4-Level Page Directory)
 
 Modern 64-bit CPUs (such as x86-64) do **not** let programs access raw physical RAM addresses directly. Instead, each process sees its own private **virtual address space**, and the CPU's **MMU (Memory Management Unit)** translates every virtual address into a real physical RAM address using a **4-level page directory** (a tree of page tables).
 
 ---
 
-### Why 4 Levels Instead of 1 Flat Lookup Table?
+#### Why 4 Levels Instead of 1 Flat Lookup Table?
 
 On x86-64, virtual addresses use **48 active bits** ($2^{48} = \mathbf{256\text{ TB}}$ of virtual address space per process), divided into **`4 KB` ($4{,}096\text{-byte}$)** chunks called **Pages**.
 
 * Total possible virtual pages per process:
+
   $$\frac{2^{48}\text{ bytes}}{2^{12}\text{ bytes/page}} = 2^{36} \approx \mathbf{68.7\text{ billion pages}}$$
+
 * Each page table entry takes **8 bytes** (holding the physical address + permission flags such as `Present`, `Read/Write`, `User/Kernel`, `No-Execute`).
 
-#### What goes wrong with a single flat (1-level) table?
+##### What goes wrong with a single flat (1-level) table?
+
 $$68.7\text{ billion entries} \times 8\text{ bytes} = \mathbf{512\text{ GB of RAM per process!}}$$
+
 Even a tiny `"Hello World"` program using `4 KB` of memory would require **512 GB** just to store its mostly empty lookup table.
 
-#### How a 4-level tree solves it ("Sparse Data"):
+##### How a 4-level tree solves it ("Sparse Data"):
+
 Instead of one giant flat array, the OS builds a **4-level tree of tiny `4 KB` tables** (each holding **512 entries** $\times 8\text{ B} = 4\text{ KB}$, fitting cleanly inside a single page):
 * If a giant region of virtual address space is unused by your process, its Level 1 entry is simply marked **`Not Present (0)`**—**none** of the Level 2, 3, or 4 tables underneath it are ever allocated in RAM!
 * **Result for `"Hello World"` (using 1 page):** Needs only **1** table per level ($4 \times 4\text{ KB} = \mathbf{16\text{ KB}}$) instead of **`512 GB`**.
 
 ---
 
-### How the 48-Bit Virtual Address Is Sliced
+#### How the 48-Bit Virtual Address Is Sliced
 
 On x86-64, the 48 active bits of a virtual address are sliced into **five fields** (`9 + 9 + 9 + 9 + 12 = 48 bits`):
 
@@ -1037,11 +1054,12 @@ Bits:  [ 63 .. 48 ] [ 47 .. 39 ] [ 38 .. 30 ] [ 29 .. 21 ] [ 20 .. 12 ] [ 11 .. 
 
 * **Why `9 bits` per selector?** Each `4 KB` directory holds $\frac{4{,}096\text{ B}}{8\text{ B/entry}} = \mathbf{512\text{ entries}}$, and $2^9 = \mathbf{512}$.
 * **Why `12 bits` for `offset (O)`?** Each page is **$4\text{ KB} = 4{,}096\text{ bytes}$**, and $2^{12} = \mathbf{4{,}096}$ (identifying exact byte `0` through `4095` within the page).
+
 *(The bracketed names **`PML4 → PDPT → PD → PT`** are Intel/AMD's hardware names for Levels 1–4.)*
 
 ---
 
-### Concrete Step-by-Step Calculation (4-Level Page Table Walk)
+#### Concrete Step-by-Step Calculation (4-Level Page Table Walk)
 
 Inside the CPU sits a special control register called **`CR3`** holding the **physical base address** of the current process's **Level 1 directory** *(when the OS switches processes, it simply updates `CR3`)*.
 
@@ -1069,13 +1087,14 @@ Each directory is an array of 512 8-byte entries (`table_base + selector × 8`):
    * Read that **`page entry`** $\to$ points to the target `4 KB` physical frame at **`0x9ABC_0000`**.
 5. **Attach Offset `O` (`0x045`) — Pure Concatenation:**
    * Because every `4 KB` physical page starts on a `4,096`-byte boundary, its bottom 12 bits are always `0x000`. The MMU simply combines the physical frame base with the unchanged 12-bit offset:
-   $$\text{Physical Address} = \underbrace{\text{0x9ABC\_0000}}_{\text{from Level 4 page entry}} + \underbrace{\text{0x045}}_{\text{offset } O} = \mathbf{\text{0x9ABC\_0045}}$$
+
+   $$\text{Physical Address} = \underbrace{\text{0x9ABC0000}}_{\text{from Level 4 page entry}} + \underbrace{\text{0x045}}_{\text{offset } O} = \mathbf{\text{0x9ABC0045}}$$
 
 ---
 
-## 2. How `CR3`, the Virtual Address, and Directory Pointers Relate
+### 2. How `CR3`, the Virtual Address, and Directory Pointers Relate
 
-### A. Why `CR3` (`0x1000_0000`) and the Virtual Address (`0x0000_0080_8060_5045`) Look Unrelated
+#### A. Why `CR3` (`0x1000_0000`) and the Virtual Address (`0x0000_0080_8060_5045`) Look Unrelated
 
 They are **supposed** to have nothing in common numerically—one is the **base pointer to the lookup table**, and the other provides the **indices** passed into it!
 
@@ -1097,7 +1116,7 @@ Two programs can safely use the **exact same virtual address** simultaneously wi
 
 ---
 
-### B. How Entry Address (`0x1000_0008`) and Stored Next-Level Base (`0x2000_0000`) Relate
+#### B. How Entry Address (`0x1000_0008`) and Stored Next-Level Base (`0x2000_0000`) Relate
 
 They are related by **pointer dereferencing**—just like reading a reference out of an array slot:
 * **`0x1000_0008`** is the **mailbox address (location of slot `[1]`)**: `0x1000_0000 + (1 × 8 bytes)`.
@@ -1129,6 +1148,7 @@ They are related by **pointer dereferencing**—just like reading a reference ou
 ```
 
 In 2 lines of C# pointer logic:
+
 ```csharp
 ulong* entryAddress = (ulong*)(0x1000_0000 + 1 * 8);  // 0x1000_0008 (address of slot [1])
 ulong  level2Base   = *entryAddress;                  // 0x2000_0000 (value written inside by OS)
@@ -1138,7 +1158,7 @@ ulong  level2Base   = *entryAddress;                  // 0x2000_0000 (value writ
 
 ---
 
-### C. How the CPU Avoids 4 Extra RAM Reads Every Time: The **TLB**
+#### C. How the CPU Avoids 4 Extra RAM Reads Every Time: The **TLB**
 
 Walking 4 levels in RAM on every memory access would make programs ~5× slower. To prevent that, the CPU's MMU contains a tiny, ultra-fast hardware cache called the **TLB (Translation Lookaside Buffer)**:
 * **TLB Hit (~99% of accesses):** Memorizes `Virtual Page 0x0080_8060_5 ──► Physical Frame 0x9ABC_0`, translating directly in **~1 CPU cycle (`~0.3 ns`)** without touching RAM.
@@ -1146,11 +1166,11 @@ Walking 4 levels in RAM on every memory access would make programs ~5× slower. 
 
 ---
 
-## 3. Why Using Big Pages Everywhere Doesn't Solve the Problem (and Wastes RAM)
+### 3. Why Using Big Pages Everywhere Doesn't Solve the Problem (and Wastes RAM)
 
 It is tempting to ask: *"Instead of a 4-level tree, why not just make every page huge (`2 MB` or `1 GB`) so there are fewer pages?"*
 
-### 1. Big Pages Still Need Multi-Level Tables Anyway
+#### 1. Big Pages Still Need Multi-Level Tables Anyway
 
 | Page Size | Total Virtual Pages in `256 TB` | 1-Level Flat Table Size (`× 8 B`) **per Process** | Verdict |
 | :--- | :---: | :---: | :--- |
@@ -1162,7 +1182,7 @@ Even making pages **512× larger** (`4 KB → 2 MB`) still leaves a **`1 GB` fla
 
 ---
 
-### 2. Massive RAM Waste: **Internal Fragmentation**
+#### 2. Massive RAM Waste: **Internal Fragmentation**
 
 A **page** is the **minimum block of RAM** the OS can allocate or assign hardware security permissions to. Even if a region needs only `2 KB`, the OS must hand it **1 entire page**, wasting the rest.
 
@@ -1171,6 +1191,7 @@ Every small process needs at least **4 separate regions** with distinct permissi
 * **Constants (`.rodata`, `R`):** `2 KB`
 * **Stack (`RW`):** `14 KB`
 * **Heap (`RW`):** `18 KB`
+
 *(Total data actually used = **`44 KB`**.)*
 
 ```text
@@ -1194,7 +1215,8 @@ Every small process needs at least **4 separate regions** with distinct permissi
 
 Across 200 background processes and hundreds of shared DLLs, **`2 MB` pages everywhere** waste gigabytes of empty RAM, and **`1 GB` pages everywhere** exhaust a 16 GB machine after launching just 4 tiny apps.
 
-### 3. Additional Downsides of Big Pages Everywhere
+#### 3. Additional Downsides of Big Pages Everywhere
+
 * **External Fragmentation:** A `2 MB` page requires **512 unbroken contiguous `4 KB` physical frames**—hard to find once RAM fragments over time.
 * **Heavy Disk I/O on Page Faults:** Reading `2 MB` or `1 GB` from SSD/pagefile just to touch a single 64-byte cache line wastes I/O bandwidth.
 * **Expensive Copy-on-Write (CoW):** Writing 1 byte to a shared CoW page forces duplicating the entire `2 MB` or `1 GB` page.
@@ -1203,13 +1225,13 @@ Across 200 background processes and hundreds of shared DLLs, **`2 MB` pages ever
 
 ---
 
-## 4. What Is a Page File (`pagefile.sys` / Swap)?
+### 4. What Is a Page File (`pagefile.sys` / Swap)?
 
 A **Page File** (called **`pagefile.sys`** on Windows, or **swap file / swap partition** on Linux) is a **reserved file on your SSD/HDD** that the Operating System uses as **overflow storage for physical RAM**.
 
 When physical RAM runs low—or when an app leaves pages dormant—the OS copies those idle **`4 KB` pages** from RAM to the Page File on disk (**paging out**) so active apps can reuse the freed physical frames.
 
-### How the Page File Connects to the Level 4 `page entry`
+#### How the Page File Connects to the Level 4 `page entry`
 
 Every 8-byte **`page entry`** in the **Level 4 directory** contains a **1-bit `Present` flag**:
 
@@ -1237,7 +1259,7 @@ Every 8-byte **`page entry`** in the **Level 4 directory** contains a **1-bit `P
    * The CPU pauses the thread and triggers a **Hard Page Fault** to the OS kernel.
    * The OS reads the `pagefile.sys` location from the entry, allocates a free `4 KB` RAM frame, loads the `4 KB` back from disk into RAM, updates the Level 4 entry to the new physical address with **`Present = 1`**, and resumes the thread transparently.
 
-### Why Hitting the Page File Hurts Performance (Especially in .NET)
+#### Why Hitting the Page File Hurts Performance (Especially in .NET)
 
 * **~1,000× Latency Gap:** Reading DRAM takes **`~60–100 ns`**, while faulting a `4 KB` page back from an NVMe SSD takes **`~20,000–100,000 ns`** (and ~100,000× slower on spinning HDDs).
 * **Thrashing:** When active processes need more memory than physical RAM, the OS spends most of its time swapping pages in and out of disk, freezing the system.
