@@ -1259,6 +1259,77 @@ Every 8-byte **`page entry`** in the **Level 4 directory** contains a **1-bit `P
    * The CPU pauses the thread and triggers a **Hard Page Fault** to the OS kernel.
    * The OS reads the `pagefile.sys` location from the entry, allocates a free `4 KB` RAM frame, loads the `4 KB` back from disk into RAM, updates the Level 4 entry to the new physical address with **`Present = 1`**, and resumes the thread transparently.
 
+---
+
+#### How the 8-Byte Level 4 `page entry` Is Remapped Under the Hood
+
+##### A. How `pagefile.sys` Tracks Disk Slots (In-Memory Bitmap)
+
+The OS treats `pagefile.sys` as a flat array of **`4 KB` disk slots** (`Slot 0`, `Slot 1`, `Slot 2`, ...) and keeps an **in-memory bitmap** in kernel RAM (`1 bit` per `4 KB` slot: `0 = free`, `1 = used`):
+* Even for a `16 GB` `pagefile.sys` (`4,194,304` slots), this entire bitmap takes only **`512 KB`** of RAM.
+* Allocating a swap slot is simply finding a `0` bit (e.g., **Slot `#50,000`**, corresponding to byte offset `50,000 × 4,096` in `pagefile.sys`) and flipping it to `1`.
+
+##### B. Re-purposing the 64 Bits (`Present = 1` vs. `Present = 0`)
+
+On x86-64, the CPU's MMU follows one strict hardware rule when reading a Level 4 `page entry`:
+* **If `Bit 0 (Present) == 1`:** Hardware owns the layout and reads `Bits 51..12` as the **Physical Frame Number (`PFN`)** in RAM (`0x9ABC0` for physical frame `0x9ABC_0000`).
+* **If `Bit 0 (Present) == 0`:** The MMU **completely ignores the remaining 63 bits** and immediately raises a **Page Fault (`#PF`, Interrupt 14)** into the OS kernel.
+
+Because the CPU ignores `Bits 63..1` whenever `Present = 0`, the OS repurposes those exact same 63 bits into a **Software / Swap PTE**:
+
+```text
+BEFORE (In RAM — Hardware PTE, read directly by CPU MMU):
+ 63   52 51                         12 11    7  6   5  4  2  1   0
+┌───────┬─────────────────────────────┬───────┬───┬───┬────┬───┬───┐
+│NX / ..│     PFN = 0x9ABC0 (RAM)     │ Flags │ D │ A │ .. │R/W│ 1 │ ◄── Present = 1
+└───────┴─────────────────────────────┴───────┴───┴───┴────┴───┴───┘
+                                                ▲   ▲
+                                        Dirty ──┘   └── Accessed
+
+AFTER (Paged Out — Software PTE, read ONLY by OS Page Fault Handler):
+ 63                    32 31        12 11         5 4      1   0
+┌────────────────────────┬────────────┬────────────┬────────┬───┐
+│  Swap Slot = 50,000    │ Protection │  Pagefile  │Swapped │ 0 │ ◄── Present = 0
+│ (offset in pagefile)   │ (RWX)      │  ID (#0)   │Flag = 1│   │
+└────────────────────────┴────────────┴────────────┴────────┴───┘
+```
+
+> **How the OS Tells a Swapped Page Apart from a `NullReferenceException`:**
+> An unallocated/null virtual address has an **all-zero PTE** (`Present = 0` **and** `Swapped Flag = 0`), so `#PF` terminates or throws an Access Violation. A paged-out entry has `Present = 0` **and** `Swapped Flag = 1`, telling the `#PF` handler to load `Slot #50,000` from `pagefile #0`.
+
+---
+
+#### How the Physical RAM Slot (`0x9ABC_0000`) Is Actually Freed & Reused
+
+DRAM hardware has **no "free" or "delete" command**—capacitors always hold bits, and the RAM stick has no concept of processes. "Freeing" RAM is purely **OS kernel bookkeeping** combined with **CPU TLB invalidation**.
+
+At boot, the OS builds a kernel array called the **PFN Database** (`MmPfnDatabase` on Windows / `struct page[]` `mem_map` on Linux), with **one metadata record per `4 KB` physical RAM frame**, indexed by `PFN` (`0x9ABC_0000 >> 12 = 0x9ABC0`). Each record tracks:
+* **State** (`Active`, `Modified`, `Standby`, `Free`, `Zeroed`)
+* **Reference count** (how many processes/PTEs currently map this frame)
+* **Back-pointer** to Process A's Level 4 `page entry`
+
+When free RAM runs low, evicting and freeing `0x9ABC_0000` follows **five strict steps**:
+
+1. **Pick a Victim via Hardware `Accessed` (`A`) Bit:**
+   * Whenever code reads or writes a page, the MMU sets `A = 1` (and `Dirty D = 1` on writes). The OS page scanner periodically clears `A → 0`; if `A` remains `0`, the page is cold and selected for eviction.
+2. **Unmap & "TLB Shootdown" Across CPU Cores (Crucial!):**
+   * Editing the Level 4 entry in RAM is **not enough**—CPU cores running Process A may still hold `Virtual Page 0x0080_8060_5 → Physical 0x9ABC_0` inside their **TLB**.
+   * The OS marks Process A's PTE as not-present/in-transition, runs `INVLPG` on the current core, and sends an **IPI (Inter-Processor Interrupt)** to other cores running Process A to flush that TLB entry so no core can silently write to `0x9ABC_0000` mid-eviction.
+3. **Write `4 KB` to `pagefile.sys` (Only if `Dirty == 1`):**
+   * The OS reserves **Slot `#50,000`** in the `pagefile.sys` bitmap and uses DMA to copy `4,096 bytes` from `0x9ABC_0000` to disk. *(If `D == 0` and an identical copy already exists on disk—such as unmodified `.dll` code—no disk write is needed.)*
+   * Once the disk write finishes, the OS writes the final **Swap PTE** (`Present = 0`, `Swap Slot = 50,000`) into Process A's Level 4 `page entry`.
+4. **Move `PFN 0x9ABC0` to the Standby / Free List (Without Wiping Yet!):**
+   * In `PFNDatabase[0x9ABC0]`, the OS sets the active reference count to `0` and moves `0x9ABC0` onto a **Standby List** (Windows) / **Clean Swap Cache** (Linux).
+   * Process A's bytes are **still physically sitting in `0x9ABC_0000`**. If Process A touches that virtual address again before another process claims the frame, the OS performs a **Soft Page Fault**—flipping Process A's PTE back to `PFN = 0x9ABC0, Present = 1` in nanoseconds with **zero SSD read**.
+5. **Zeroing & Handing `0x9ABC_0000` to Process B:**
+   * When Process B needs a new physical frame, the OS pops `PFN 0x9ABC0` off the Standby/Free list and severs its back-link to Process A.
+   * **Security wipe:** Before Process B can access it, the OS **overwrites all `4,096 bytes` of `0x9ABC_0000` with `0x00`** (either ahead of time via a background Zero Page Thread or on-demand when repurposing a Standby frame) so Process B can never read Process A's leftover memory.
+   * Finally, the OS marks `PFNDatabase[0x9ABC0]` as **`Active` (owned by Process B)** and writes `PFN = 0x9ABC0, Present = 1` into **Process B's** Level 4 `page entry`.
+
+*(Later, when Process A touches its swapped virtual address, the `#PF` handler allocates a **different** free RAM frame—e.g., `0x7123_0000`—reads `Slot #50,000` from `pagefile.sys` into `0x7123_0000`, updates Process A's PTE to `PFN = 0x71230, Present = 1`, and clears bit `#50,000` in the `pagefile.sys` bitmap once the swap slot is no longer needed.)*
+
+---
+
 #### Why Hitting the Page File Hurts Performance (Especially in .NET)
 
 * **~1,000× Latency Gap:** Reading DRAM takes **`~60–100 ns`**, while faulting a `4 KB` page back from an NVMe SSD takes **`~20,000–100,000 ns`** (and ~100,000× slower on spinning HDDs).
