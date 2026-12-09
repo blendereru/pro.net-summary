@@ -1088,7 +1088,7 @@ Each directory is an array of 512 8-byte entries (`table_base + selector × 8`):
 5. **Attach Offset `O` (`0x045`) — Pure Concatenation:**
    * Because every `4 KB` physical page starts on a `4,096`-byte boundary, its bottom 12 bits are always `0x000`. The MMU simply combines the physical frame base with the unchanged 12-bit offset:
 
-   $$\text{Physical Address} = \underbrace{\text{0x9ABC0000}}_{\text{from Level 4 page entry}} + \underbrace{\text{0x045}}_{\text{offset } O} = \mathbf{\text{0x9ABC0045}}$$
+     $$\text{Physical Address} = \underbrace{\text{0x9ABC0000}} _ {\text{from Level 4 page entry}} + \underbrace{\text{0x045}} _ {\text{offset } O} = \mathbf{\text{0x9ABC0045}}$$
 
 ---
 
